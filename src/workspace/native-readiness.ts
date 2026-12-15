@@ -1,4 +1,4 @@
-type Expectation = { requirementId: string; criterionId: string };
+type Expectation = { requirementId: string; criterionId: string; description?: string };
 type Unit = {
   repositoryId: string;
   requirementIds: string[];
@@ -14,8 +14,8 @@ type Receipt = {
 
 // Receipts arrive in ledger state-version order. Only the last report for each
 // scoped repository/criterion contributes to readiness. The ledger stays intact.
-export function nativeReadiness<T extends Expectation>(
-  expectations: T[], units: Unit[],
+export function nativeReadiness(
+  expectations: Expectation[], units: Unit[],
   files: { repositoryId: string; path: string; action: string }[],
   receipts: Receipt[],
 ) {
@@ -24,7 +24,7 @@ export function nativeReadiness<T extends Expectation>(
   const byRepo = new Map<string, Set<string>>();
   const scoped = units.filter(u => files.some(f => f.repositoryId === u.repositoryId &&
     u.files.some(file => file.path === f.path && file.action === f.action)));
-  const criteria = expectations.map(({ criterionId, requirementId, ...rest }) => {
+  const criteria = expectations.map(({ criterionId, requirementId, description }) => {
     const repos = new Set(scoped.filter(u => u.requirementIds.includes(requirementId) &&
       u.checks.some(c => c.criterionId === criterionId)).map(u => u.repositoryId));
     const results = Array.from(repos, repositoryId => {
@@ -39,7 +39,7 @@ export function nativeReadiness<T extends Expectation>(
     const status = results.some(r => r.status === "FAILED") ? "FAILED" as const :
       !results.length || results.some(r => r.status === "MISSING") ? "MISSING" as const :
       results.some(r => r.status === "NOT_RUN") ? "NOT_RUN" as const : "PASSED" as const;
-    return { ...rest, criterionId, requirementId, status, results };
+    return { description: description ?? "", criterionId, requirementId, status, results };
   });
   const repositoryCommits = Array.from(byRepo, ([repositoryId, commits]) => ({ repositoryId, commits: [...commits] }));
   return { criteria, repositoryCommits, mixed: repositoryCommits.some(r => r.commits.length > 1) };
