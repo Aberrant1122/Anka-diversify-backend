@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Backend for Anka OS AI Management App",
   "main": "dist/index.js",
+  "engines": { "node": "^22.13.0 || >=23.4.0" },
   "scripts": {
     "dev": "node scripts/copy-wasm.js && nodemon src/index.ts",
     "build": "prisma generate && tsc && node scripts/copy-wasm.js",
