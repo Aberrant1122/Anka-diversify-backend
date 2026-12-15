@@ -51,23 +51,26 @@ export class InviteService {
     const invite = await this.getInvite(token);
 
     const hashed = await bcrypt.hash(data.password, 12);
-    const user = await prisma.user.create({
-      data: {
-        email: invite.email,
-        name: data.name,
-        password: hashed,
-        role: invite.role,
-        department: invite.department || undefined,
-        status: "active",
-      },
+    // Claim only a still-valid invitation, and roll the claim back if account
+    // creation fails. Revocation during password hashing must win.
+    return prisma.$transaction(async tx => {
+      const now = new Date();
+      const claim = await tx.userInvite.updateMany({
+        where: { id: invite.id, token, acceptedAt: null, expiresAt: { gt: now } },
+        data: { acceptedAt: now },
+      });
+      if (claim.count !== 1) throw new Error("Invite is no longer available");
+      return tx.user.create({
+        data: {
+          email: invite.email,
+          name: data.name,
+          password: hashed,
+          role: invite.role,
+          department: invite.department || undefined,
+          status: "active",
+        },
+      });
     });
-
-    await prisma.userInvite.update({
-      where: { token },
-      data: { acceptedAt: new Date() },
-    });
-
-    return user;
   }
 
   async listInvites(invitedById: string) {

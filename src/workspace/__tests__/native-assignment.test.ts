@@ -111,6 +111,26 @@ describe("native manual assignment ledger on disposable Postgres", () => {
     const mixed=await service.evidence(project,'native-owner',a.id,{expectedStateVersion:6,idempotencyKey:'native-newcommit-002',receipt:{...receipt('AC-002'),commit:'d'.repeat(40),testedCommit:'d'.repeat(40)}});
     expect(mixed.criteria.map(c=>c.status)).toEqual(['PASSED','PASSED']);expect(mixed.nextDecision).toMatch(/different commits/);expect(mixed.accepted).toBe(false);expect(mixed.evidence).toHaveLength(4);
   });
+  it('keeps failed evidence as history when all criteria pass at a later commit', async () => {
+    const a = await service.create(project, 'native-owner', create);
+    const failed = { ...receipt(), status: 'FAILED', check: { ...receipt().check, exitCode: 1 } };
+    await service.evidence(project, 'native-owner', a.id, {
+      expectedStateVersion: 3, idempotencyKey: 'failed-at-first-commit', receipt: failed,
+    });
+    const fixed = 'c'.repeat(40);
+    for (const [i, criterion] of ['AC-001', 'AC-002'].entries()) {
+      await service.evidence(project, 'native-owner', a.id, {
+        expectedStateVersion: 4 + i, idempotencyKey: 'fixed-at-second-' + criterion,
+        receipt: { ...receipt(criterion), commit: fixed, testedCommit: fixed },
+      });
+    }
+    const recovered = await new NativeAssignmentService(prisma).recovery(project, 'native-owner', a.id);
+    expect(recovered.evidence).toHaveLength(3);
+    expect(recovered.evidence[0].receipt.status).toBe('FAILED');
+    expect(recovered.reportedCommits).toEqual([fixed]);
+    expect(recovered.nextDecision).toMatch(/Review owner-reported receipts/);
+    expect(recovered.accepted).toBe(false);
+  });
   it('collapses competing independent-client claims to one assignment and one state transition',async()=>{
     const clients=[new PrismaClient({datasources:{db:{url:databaseUrl}}}),new PrismaClient({datasources:{db:{url:databaseUrl}}})];
     try{
