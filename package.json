@@ -48,9 +48,6 @@
     "web-tree-sitter": "^0.20.8",
     "ws": "^8.21.0"
   },
-  "overrides": {
-    "tar": "8.1.9"
-  },
   "prisma": {
     "seed": "ts-node --project tsconfig.seed.json prisma/seed.ts"
   },
