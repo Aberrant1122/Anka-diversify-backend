@@ -165,4 +165,22 @@ describe("native manual assignment ledger on disposable Postgres", () => {
       expect((await fetch(url+'/foreign-assignment/recovery',{headers})).status).toBe(404);
     }finally{if(oldFlag===undefined)delete process.env.ANKA_NATIVE_WORKFLOW_ENABLED;else process.env.ANKA_NATIVE_WORKFLOW_ENABLED=oldFlag;await new Promise<void>(resolve=>server.close(()=>resolve()));}
   },30000);
+
+  it('requires current evidence, freezes review, records exact release and closes once',async()=>{
+    const a=await service.create(project,'native-owner',create);
+    const decide=(state:string,n:number,release:unknown[]=[])=>service.decide(project,'native-owner',a.id,{state,note:'Reviewed sample',session:'New session',release,expectedStateVersion:n,idempotencyKey:'decision-'+state+n});
+    await expect(decide('review',3)).rejects.toThrow();
+    await decide('reassigned',3);
+    for(const [i,c] of ['AC-001','AC-002'].entries()){
+      await service.evidence(project,'native-owner',a.id,{expectedStateVersion:4+i,idempotencyKey:'receipt-test-'+i,receipt:{...receipt(c),evidenceLabel:'OWNER_REPORTED'}});
+    }
+    await decide('review',6);
+    await expect(decide('closed',7)).rejects.toThrow();
+    await decide('approved',7);
+    await expect(decide('deployed',8)).rejects.toThrow();
+    await decide('deployed',8,[{repositoryId:repo,commit,pull:'https://github.com/example/test/pull/1',checks:'CI pass',deployment:'sample-1',environment:'test',migration:'none',rollback:'sample-0'}]);
+    expect((await decide('closed',9)).accepted).toBe(true);
+    expect((await decide('closed',9)).history).toHaveLength(5);
+    await expect(decide('changes',10)).rejects.toThrow();
+  },30000);
 });
