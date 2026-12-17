@@ -18,6 +18,7 @@ import { healthCheck } from "./controllers/health-controller";
 
 import { errorHandler, requestLogger } from "./middleware";
 import { authenticateToken } from "./middleware/auth";
+import {startPeople,workReferences,linkReference} from "./services/people-bridge";
 import { requireRole } from "./middleware/rbac";
 import aiRoutes from "./routes/ai-routes";
 import authRoutes from "./routes/auth-routes";
@@ -52,6 +53,8 @@ app.get("/health", healthCheck);
 app.use("/api/ai", authenticateToken, aiRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", authenticateToken, requireRole("admin"), adminRoutes);
+app.get("/api/people/work", authenticateToken, workReferences);
+app.post("/api/people/link",authenticateToken,requireRole("admin"),linkReference);
 app.use("/api/projects", authenticateToken, projectRoutes);
 app.use("/api/invites", inviteRoutes);
 app.use("/api/notifications", authenticateToken, notificationRoutes);
@@ -94,6 +97,7 @@ RepositoryCacheManager.performStartupSweep()
   .catch((err) => console.warn(`[StartupSweep Warning] Startup sweep warning: ${err?.message || err}`));
 
 httpServer.listen(PORT, () => {
+  startPeople();
   console.log(`🚀 Anka OS Backend server running on port ${PORT}`);
   console.log(`📊 Health check: http://localhost:${PORT}/health`);
   console.log(`🤖 AI API: http://localhost:${PORT}/api/ai`);
