@@ -78,6 +78,7 @@ export function createWorkspaceRouter(
   router.get("/native-assignments", nativeRoute(r => native.list(project(r), actor(r))));
   router.post("/native-assignments", nativeRoute(r => native.create(project(r), actor(r), r.body)));
   router.get("/native-assignments/:assignmentId/recovery", nativeRoute(r => native.recovery(project(r), actor(r), String(r.params.assignmentId))));
+  router.post("/native-assignments/:assignmentId/decision", nativeRoute(r => native.decide(project(r), actor(r), String(r.params.assignmentId), r.body)));
   router.post("/native-assignments/:assignmentId/evidence", nativeRoute(r => native.evidence(project(r), actor(r), String(r.params.assignmentId), r.body)));
   router.post("/native-assignments/:assignmentId/recovery-observations", nativeRoute(r => native.observeRecovery(project(r), actor(r), String(r.params.assignmentId), r.body)));
   const handoffPreview = new HandoffPreviewService(database);

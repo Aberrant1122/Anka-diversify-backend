@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Backend for Anka OS AI Management App",
   "main": "dist/index.js",
+  "engines": { "node": "^22.13.0 || >=23.4.0" },
   "scripts": {
     "dev": "node scripts/copy-wasm.js && nodemon src/index.ts",
     "build": "prisma generate && tsc && node scripts/copy-wasm.js",
@@ -26,7 +27,6 @@
     "@aws-sdk/client-s3": "^3.1028.0",
     "@aws-sdk/s3-request-presigner": "^3.1028.0",
     "@prisma/client": "^5.22.0",
-    "@types/sqlite3": "^3.1.11",
     "@types/ws": "^8.18.1",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",
@@ -43,7 +43,6 @@
     "pdfkit": "^0.19.1",
     "playwright-core": "^1.63.0",
     "prisma": "^5.22.0",
-    "sqlite3": "^6.0.1",
     "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "^0.20.8",
     "ws": "^8.21.0"
