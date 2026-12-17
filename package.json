@@ -70,6 +70,7 @@
     "typescript": "^6.0.2"
   },
   "overrides": {
-    "tar": "8.1.9"
+    "tar": "8.1.9",
+    "node-gyp": "13.2.0"
   }
 }
