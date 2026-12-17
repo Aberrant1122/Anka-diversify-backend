@@ -1,3 +1,4 @@
+import { nativeReadiness } from "./native-readiness";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { hash, parseMain, parseArchitecture, safePath, WorkspaceError } from "./document-contract";
@@ -122,7 +123,9 @@ export class NativeAssignmentService {
       const scopedRepos = await tx.projectRepository.findMany({ where: { projectId, id: { in: packet.repositoryBinding.repositories.map(r => r.id) } }, select: { id: true } });
       if (scopedRepos.length !== packet.repositoryBinding.repositories.length) return fail("PROJECT_RESOURCE_NOT_FOUND", 404);
       const records = await tx.workspaceOperation.findMany({ where: { projectId, kind: "NATIVE_ASSIGNMENT" } });
+      const released = new Set((await this.history(tx, projectId)).filter(x=>["closed","cancelled"].includes(x.state)).map(x=>x.assignmentId));
       for (const row of records) {
+        if (released.has(row.id)) continue;
         const c = row.context as unknown as NativeAssignmentContext;
         if (c.packet.documents.main.id === head.mainId && c.packet.documents.architecture.id === head.architectureId && (c.packet.verificationExpectations.some(x => v.criterionIds.includes(x.criterionId)) || c.files.some(a => files.some(b => a.repositoryId === b.repositoryId && a.path.toLowerCase() === b.path.toLowerCase())))) return fail("NATIVE_SCOPE_ALREADY_ASSIGNED");
       }
@@ -131,17 +134,75 @@ export class NativeAssignmentService {
       return this.project(tx, projectId, row);
     });
   }
+  private async history(tx: Tx, projectId: string) {
+    const rows = await tx.workspaceOperation.findMany({where:{projectId,kind:"NATIVE_DECISION"},orderBy:{stateVersion:"asc"}});
+    return rows.map(r=>({...r.context as unknown as {assignmentId:string;state:string;note:string;session:string;release:unknown[]},at:r.createdAt,by:r.createdBy,version:r.stateVersion}));
+  }
+
+  async decide(projectId:string,actor:string,id:string,raw:unknown){
+    const v=object(raw,["expectedStateVersion","idempotencyKey","state","note","session","release"]);
+    const expected=version(v.expectedStateVersion), request=key(v.idempotencyKey);
+    const state=text(v.state,32), note=text(v.note,2000), inputHash=hash({assignmentId:id,...v});
+    return this.tx(projectId,actor,async tx=>{
+      const row=await this.assignment(tx,projectId,id);
+      if(await this.existing(tx,projectId,"NATIVE_DECISION",request,inputHash))return this.project(tx,projectId,row);
+      if((await this.head(tx,projectId)).stateVersion!==expected)return fail("STATE_CONFLICT");
+      const work=await this.project(tx,projectId,row);
+      if(!work.actions.includes(state))return fail("NATIVE_DECISION_UNAVAILABLE");
+      const session=state==="reassigned"?text(v.session,200).trim():work.session;
+      if(state==="reassigned"&&session===work.session.trim())return fail("NEW_SESSION_REQUIRED",422);
+      const release=v.release;
+      if(!Array.isArray(release)||release.length!==(state==="deployed"?work.repositoryCommits.length:0))return fail("RELEASE_SCOPE_INVALID",422);
+      for(const entry of release){
+        const e=object(entry,["repositoryId","commit","pull","checks","deployment","environment","migration","rollback"]);
+        if(!work.repositoryCommits.some(c=>c.repositoryId===e.repositoryId&&c.commits[0]===e.commit)||
+          release.filter(x=>x?.repositoryId===e.repositoryId).length!==1||
+          !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(text(e.pull,350)))return fail("RELEASE_SCOPE_INVALID",422);
+        for(const k of ["checks","deployment","environment","migration","rollback"])text(e[k],350);
+      }
+      await this.record(tx,projectId,actor,"NATIVE_DECISION",request,inputHash,expected,{assignmentId:id,state,note,session,release});
+      return this.project(tx,projectId,row);
+    });
+  }
+
   private async project(tx: Tx, projectId: string, row: any) {
     const context = row.context as NativeAssignmentContext;
     const evidenceRows = await tx.workspaceOperation.findMany({ where: { projectId, kind: "NATIVE_EVIDENCE" }, orderBy: { stateVersion: "asc" } });
     const evidence = evidenceRows.filter(r => (r.context as any).assignmentId === row.id).map(r => ({ id: r.id, createdAt: r.createdAt, reportedBy: r.createdBy, evidenceClass: "OWNER_REPORTED_NOT_INDEPENDENTLY_VERIFIED" as const, receipt: (r.context as any).receipt as NativeReceipt }));
     const observations = await tx.workspaceOperation.findMany({ where: { projectId, kind: "NATIVE_RECOVERY" }, orderBy: { stateVersion: "asc" } });
-    const criteria = context.packet.verificationExpectations.map(c => { const receipts = evidence.filter(e => e.receipt.criterionId === c.criterionId); return { ...c, status: receipts.length ? receipts[receipts.length - 1].receipt.status : "MISSING" as const }; });
+    const document = await tx.workspaceDocument.findFirst({
+      where: { projectId, id: context.packet.documents.architecture.id },
+      select: { content: true },
+    });
+    // Use the immutable assigned revision, even when the current head has changed.
+    const assigned = document?.content as unknown as ReturnType<typeof parseArchitecture> | undefined;
+    const { criteria, repositoryCommits, mixed } = nativeReadiness(
+      context.packet.verificationExpectations, assigned?.units ?? [], context.files, evidence.map(e => e.receipt),
+    );
     const authorityCurrent = await this.current(tx, projectId, context);
-    const commits = [...new Set(evidence.map(e => e.receipt.commit).filter(Boolean))];
-    return { id: row.id, createdAt: row.createdAt, createdBy: row.createdBy, context, authorityCurrent, evidence, criteria, reportedCommits: commits, independentVerification: "NOT_PERFORMED" as const, accepted: false as const,
+    const commits = [...new Set(repositoryCommits.flatMap(r => r.commits))];
+    const history=(await this.history(tx,projectId)).filter(x=>x.assignmentId===row.id);
+    const last=history[history.length-1], state=last?.state??"active", session=last?.session??context.sessionReference;
+    const latest=new Map(evidence.map(e=>[JSON.stringify([e.receipt.repositoryId,e.receipt.criterionId]),e.receipt]));
+    const ready=!mixed&&criteria.length>0&&criteria.every(c=>c.status==="PASSED"&&c.results.every(r=>
+      latest.get(JSON.stringify([r.repositoryId,c.criterionId]))?.evidenceLabel==="OWNER_REPORTED"))&&
+      context.files.every(f=>repositoryCommits.some(r=>r.repositoryId===f.repositoryId));
+    const editable=["active","reassigned","changes"].includes(state);
+    const actions:string[]=[];
+    if(!["closed","cancelled"].includes(state)){
+      if(authorityCurrent){
+        if(editable)actions.push("blocked","reassigned",...(ready?["review"]:[]));
+        if(state==="blocked")actions.push("active","reassigned");
+        if(state==="review"&&ready)actions.push("approved");
+        if(state==="approved"&&ready)actions.push("deployed");
+        if(state==="deployed"&&ready)actions.push("closed");
+        if(["review","approved","deployed"].includes(state))actions.push("changes");
+      }
+      actions.push("cancelled");
+    }
+    return { state,history,session,actions,editable:editable&&authorityCurrent,id: row.id, createdAt: row.createdAt, createdBy: row.createdBy, context, authorityCurrent, evidence, criteria, reportedCommits: commits, repositoryCommits, independentVerification: "NOT_PERFORMED" as const, accepted: state==='closed',
       recoveryObservations: observations.filter(r => (r.context as any).assignmentId === row.id).map(r => ({ id: r.id, recordedBy: r.createdBy, ...((r.context as any).observation), measurementClass: "OWNER_REPORTED" as const })),
-      nextDecision: !authorityCurrent ? "Documents changed. Stop work and obtain a new bounded authorization." : criteria.some(c => c.status === "MISSING" || c.status === "NOT_RUN") ? "Return missing criterion evidence; no success is inferred." : criteria.some(c => c.status === "FAILED") ? "Review failed criterion evidence before deciding repair scope." : commits.length !== 1 ? "Receipts identify different commits. Review evidence for one exact implementation before acceptance." : "Review owner-reported receipts. Independent verification and founder acceptance remain pending." };
+      nextDecision: state==="closed"?"Owner accepted the deployed result.":state==="cancelled"?"Cancelled. Scope released.":!authorityCurrent ? "Documents changed. Stop work and obtain a new bounded authorization." : !editable?"Review the latest decision and choose the next step." : criteria.some(c => c.status === "MISSING" || c.status === "NOT_RUN") ? "Return missing criterion evidence; no success is inferred." : criteria.some(c => c.status === "FAILED") ? "Review failed criterion evidence before deciding repair scope." : mixed ? "Current receipts identify different commits in one repository. Recheck its criteria at the same implementation commit." : "Review owner-reported receipts. Independent verification and founder acceptance remain pending." };
   }
   async list(projectId: string, actor: string) {
     return this.tx(projectId, actor, async tx => { const rows = await tx.workspaceOperation.findMany({ where: { projectId, kind: "NATIVE_ASSIGNMENT" }, orderBy: { stateVersion: "asc" } }); return Promise.all(rows.map(row => this.project(tx, projectId, row))); });
@@ -166,6 +227,7 @@ export class NativeAssignmentService {
       const context = assignment.context as unknown as NativeAssignmentContext, head = await this.head(tx, projectId);
       if (!await this.current(tx, projectId, context)) return fail("HANDOFF_STALE");
       if (head.stateVersion !== expected) return fail("STATE_CONFLICT");
+      if(!(await this.project(tx,projectId,assignment)).editable)return fail("NATIVE_SCOPE_LOCKED");
       const selected = context.packet.verificationExpectations.find(c => c.criterionId === receipt.criterionId);
       const repo = context.packet.repositoryBinding.repositories.find(r => r.id === receipt.repositoryId && r.baseline === receipt.baseline);
       if (!selected || !repo || !context.files.some(f => f.repositoryId === repo.id)) return fail("NATIVE_EVIDENCE_SCOPE_MISMATCH", 422);
@@ -174,7 +236,7 @@ export class NativeAssignmentService {
       const architecture = parseArchitecture(arch?.content, parseMain(main?.content));
       if (!architecture.units.some(u => u.repositoryId === repo.id && u.requirementIds.includes(selected.requirementId) && u.checks.some(c => c.criterionId === receipt.criterionId) && u.files.some(f => context.files.some(a => a.repositoryId === repo.id && a.path === f.path)))) return fail("NATIVE_EVIDENCE_SCOPE_MISMATCH", 422);
       const prior = await tx.workspaceOperation.findMany({ where: { projectId, kind: "NATIVE_EVIDENCE" } });
-      const same = prior.find(r => (r.context as any).assignmentId === id && (r.context as any).receipt.criterionId === receipt.criterionId && (r.context as any).receipt.commit === receipt.commit);
+      const same = prior.find(r => (r.context as any).assignmentId === id && (r.context as any).receipt.repositoryId === receipt.repositoryId && (r.context as any).receipt.criterionId === receipt.criterionId && (r.context as any).receipt.commit === receipt.commit);
       if (same) {
         if (hash((same.context as any).receipt) !== hash(receipt)) return fail("NATIVE_EVIDENCE_CONFLICT");
         return this.project(tx, projectId, assignment);

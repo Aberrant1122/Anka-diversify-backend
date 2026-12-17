@@ -1,65 +1,55 @@
-import sqlite3 from "sqlite3";
-import { promisify } from "util";
-import { join } from "path";
-import { readFileSync, writeFileSync, mkdirSync } from "fs";
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
+import { types } from "node:util";
+import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
 
 const DB_PATH = join(process.cwd(), "data", "anka.db");
+const SCHEMA_PATH = join(__dirname, "../database/schema.sql");
 
+// Match the legacy driver's positional bindings and Buffer results.
+function bind(value: unknown): SQLInputValue {
+  if (value == null) return null;
+  if (typeof value === "boolean") return Number(value);
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string" || typeof value === "number" ||
+      typeof value === "bigint" || types.isUint8Array(value)) return value;
+  throw new TypeError("Unsupported SQLite parameter");
+}
+
+function rowObject(row: Record<string, SQLOutputValue>) {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) =>
+    [key, types.isUint8Array(value) ? Buffer.from(value) : value]));
+}
+
+// Compatibility adapter for local SQLite files. Application data stays in Prisma.
 export class DatabaseService {
-  private db: sqlite3.Database;
+  private db: DatabaseSync;
 
-  constructor() {
-    // Ensure data directory exists
-    const dataDir = join(process.cwd(), "data");
-    mkdirSync(dataDir, { recursive: true });
-
-    this.db = new sqlite3.Database(DB_PATH);
-    this.initialize();
+  constructor(path = DB_PATH, schemaPath = SCHEMA_PATH) {
+    const schema = readFileSync(schemaPath, "utf8");
+    mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec("PRAGMA busy_timeout = 1000");
+      this.db.exec(schema);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
-  private initialize() {
-    // Create tables if they don't exist
-    const schema = readFileSync(
-      join(__dirname, "../database/schema.sql"),
-      "utf8",
-    );
-    this.db.exec(schema);
+  async query(sql: string, params: unknown[] = []): Promise<any[]> {
+    return this.db.prepare(sql).all(...params.map(bind)).map(rowObject);
   }
 
-  async query(sql: string, params: any[] = []): Promise<any[]> {
-    return new Promise((resolve, reject) => {
-      this.db.all(sql, params, (err, rows) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(rows);
-        }
-      });
-    });
+  async get(sql: string, params: unknown[] = []): Promise<any> {
+    const row = this.db.prepare(sql).get(...params.map(bind));
+    return row && rowObject(row);
   }
 
-  async get(sql: string, params: any[] = []): Promise<any> {
-    return new Promise((resolve, reject) => {
-      this.db.get(sql, params, (err, row) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(row);
-        }
-      });
-    });
-  }
-
-  async run(sql: string, params: any[] = []): Promise<any> {
-    return new Promise((resolve, reject) => {
-      this.db.run(sql, params, function (err) {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(this);
-        }
-      });
-    });
+  async run(sql: string, params: unknown[] = []): Promise<any> {
+    const result = this.db.prepare(sql).run(...params.map(bind));
+    return { changes: Number(result.changes), lastID: Number(result.lastInsertRowid) };
   }
 
   close() {

@@ -111,6 +111,26 @@ describe("native manual assignment ledger on disposable Postgres", () => {
     const mixed=await service.evidence(project,'native-owner',a.id,{expectedStateVersion:6,idempotencyKey:'native-newcommit-002',receipt:{...receipt('AC-002'),commit:'d'.repeat(40),testedCommit:'d'.repeat(40)}});
     expect(mixed.criteria.map(c=>c.status)).toEqual(['PASSED','PASSED']);expect(mixed.nextDecision).toMatch(/different commits/);expect(mixed.accepted).toBe(false);expect(mixed.evidence).toHaveLength(4);
   });
+  it('keeps failed evidence as history when all criteria pass at a later commit', async () => {
+    const a = await service.create(project, 'native-owner', create);
+    const failed = { ...receipt(), status: 'FAILED', check: { ...receipt().check, exitCode: 1 } };
+    await service.evidence(project, 'native-owner', a.id, {
+      expectedStateVersion: 3, idempotencyKey: 'failed-at-first-commit', receipt: failed,
+    });
+    const fixed = 'c'.repeat(40);
+    for (const [i, criterion] of ['AC-001', 'AC-002'].entries()) {
+      await service.evidence(project, 'native-owner', a.id, {
+        expectedStateVersion: 4 + i, idempotencyKey: 'fixed-at-second-' + criterion,
+        receipt: { ...receipt(criterion), commit: fixed, testedCommit: fixed },
+      });
+    }
+    const recovered = await new NativeAssignmentService(prisma).recovery(project, 'native-owner', a.id);
+    expect(recovered.evidence).toHaveLength(3);
+    expect(recovered.evidence[0].receipt.status).toBe('FAILED');
+    expect(recovered.reportedCommits).toEqual([fixed]);
+    expect(recovered.nextDecision).toMatch(/Review owner-reported receipts/);
+    expect(recovered.accepted).toBe(false);
+  });
   it('collapses competing independent-client claims to one assignment and one state transition',async()=>{
     const clients=[new PrismaClient({datasources:{db:{url:databaseUrl}}}),new PrismaClient({datasources:{db:{url:databaseUrl}}})];
     try{
@@ -144,5 +164,23 @@ describe("native manual assignment ledger on disposable Postgres", () => {
       const before=await snapshot();const recovered=await fetch(url+'/'+a.id+'/recovery',{headers});expect(recovered.status).toBe(200);expect((await recovered.json() as any).data.context.packet.documents.main.id).toBe(main.id);expect(await snapshot()).toEqual(before);
       expect((await fetch(url+'/foreign-assignment/recovery',{headers})).status).toBe(404);
     }finally{if(oldFlag===undefined)delete process.env.ANKA_NATIVE_WORKFLOW_ENABLED;else process.env.ANKA_NATIVE_WORKFLOW_ENABLED=oldFlag;await new Promise<void>(resolve=>server.close(()=>resolve()));}
+  },30000);
+
+  it('requires current evidence, freezes review, records exact release and closes once',async()=>{
+    const a=await service.create(project,'native-owner',create);
+    const decide=(state:string,n:number,release:unknown[]=[])=>service.decide(project,'native-owner',a.id,{state,note:'Reviewed sample',session:'New session',release,expectedStateVersion:n,idempotencyKey:'decision-'+state+n});
+    await expect(decide('review',3)).rejects.toThrow();
+    await decide('reassigned',3);
+    for(const [i,c] of ['AC-001','AC-002'].entries()){
+      await service.evidence(project,'native-owner',a.id,{expectedStateVersion:4+i,idempotencyKey:'receipt-test-'+i,receipt:{...receipt(c),evidenceLabel:'OWNER_REPORTED'}});
+    }
+    await decide('review',6);
+    await expect(decide('closed',7)).rejects.toThrow();
+    await decide('approved',7);
+    await expect(decide('deployed',8)).rejects.toThrow();
+    await decide('deployed',8,[{repositoryId:repo,commit,pull:'https://github.com/example/test/pull/1',checks:'CI pass',deployment:'sample-1',environment:'test',migration:'none',rollback:'sample-0'}]);
+    expect((await decide('closed',9)).accepted).toBe(true);
+    expect((await decide('closed',9)).history).toHaveLength(5);
+    await expect(decide('changes',10)).rejects.toThrow();
   },30000);
 });
