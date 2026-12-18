@@ -1,4 +1,5 @@
 import { HandoffPreviewService } from "../workspace/handoff-preview";
+import { assignmentAccess } from "../workspace/assignment-reader";
 import { NativeAssignmentService } from "../workspace/native-assignment";
 import { BaselineValidationService } from "../workspace/baseline-validation-service";
 import { Router, Request, Response } from "express";
@@ -75,6 +76,13 @@ export function createWorkspaceRouter(
     if (process.env.ANKA_NATIVE_WORKFLOW_ENABLED !== "true") throw new WorkspaceError("NATIVE_WORKFLOW_DISABLED", 503);
     return work(r);
   });
+  const access = assignmentAccess(database,native);
+  router.use("/native-assignments/:assignmentId/reader", (_req,res,next)=>{res.set("Cache-Control","private, no-store");next()});
+  router.get("/native-assignments/:assignmentId/reader", nativeRoute(r=>access.read(project(r),actor(r),String(r.params.assignmentId))));
+  router.post("/native-assignments/:assignmentId/reader", nativeRoute(r=>{
+    if(r.body?.confirm!==true)throw new WorkspaceError("REVIEW_REQUIRED",422);
+    return access.issue(project(r),actor(r),String(r.params.assignmentId),r.body.binding);
+  }));
   router.get("/native-assignments", nativeRoute(r => native.list(project(r), actor(r))));
   router.post("/native-assignments", nativeRoute(r => native.create(project(r), actor(r), r.body)));
   router.get("/native-assignments/:assignmentId/recovery", nativeRoute(r => native.recovery(project(r), actor(r), String(r.params.assignmentId))));

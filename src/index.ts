@@ -17,6 +17,9 @@ import { healthCheck } from "./controllers/health-controller";
 
 
 import { errorHandler, requestLogger } from "./middleware";
+import { prisma as readerDatabase } from "./services/database";
+import { assignmentMcp, assignmentAccess } from "./workspace/assignment-reader";
+import { NativeAssignmentService } from "./workspace/native-assignment";
 import { authenticateToken } from "./middleware/auth";
 import {startPeople,workReferences,linkReference} from "./services/people-bridge";
 import { requireRole } from "./middleware/rbac";
@@ -55,6 +58,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/admin", authenticateToken, requireRole("admin"), adminRoutes);
 app.get("/api/people/work", authenticateToken, workReferences);
 app.post("/api/people/link",authenticateToken,requireRole("admin"),linkReference);
+app.post("/api/engineering/mcp",assignmentMcp(assignmentAccess(readerDatabase,new NativeAssignmentService(readerDatabase)).resolve));
+app.get("/api/engineering/mcp",(_req,res)=>{res.set("Allow","POST").sendStatus(405)});
 app.use("/api/projects", authenticateToken, projectRoutes);
 app.use("/api/invites", inviteRoutes);
 app.use("/api/notifications", authenticateToken, notificationRoutes);
