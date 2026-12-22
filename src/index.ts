@@ -21,6 +21,7 @@ import { prisma as readerDatabase } from "./services/database";
 import { assignmentMcp, assignmentAccess } from "./workspace/assignment-reader";
 import { NativeAssignmentService } from "./workspace/native-assignment";
 import { authenticateToken } from "./middleware/auth";
+import {companyDesk} from './services/companyDesk';
 import {startPeople,workReferences,linkReference} from "./services/people-bridge";
 import { requireRole } from "./middleware/rbac";
 import aiRoutes from "./routes/ai-routes";
@@ -42,6 +43,10 @@ app.use(morgan("combined"));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(requestLogger);
+
+// Narrow cross-origin entry point. Authenticate every request with a single-use grant.
+app.use('/api/company-desk',cors({origin:'https://anka-os.vercel.app',methods:['POST'],allowedHeaders:['Content-Type']}));
+app.post('/api/company-desk',companyDesk);
 
 // CORS configuration
 app.use(cors(createCorsOptions()));
