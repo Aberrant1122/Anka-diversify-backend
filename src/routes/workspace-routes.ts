@@ -1,3 +1,5 @@
+import { githubReader, inventory } from "../workspace/product-inventory";
+import { decrypt } from "../utils/encryption";
 import { HandoffPreviewService } from "../workspace/handoff-preview";
 import { assignmentAccess } from "../workspace/assignment-reader";
 import { NativeAssignmentService } from "../workspace/native-assignment";
@@ -71,6 +73,22 @@ export function createWorkspaceRouter(
     };
   const project = (r: Request) => String(r.params.projectId);
   const actor = (r: Request) => r.user.userId as string;
+  router.get("/repositories/:repositoryId/inventory", (req, res, next) => {
+    res.set("Cache-Control","private, no-store");
+    next();
+  }, route(async r => {
+    const userId = actor(r);
+    if (!userId) throw new WorkspaceError("PROJECT_RESOURCE_NOT_FOUND",404);
+    const where = { id:String(r.params.repositoryId), projectId:project(r), project:{ userId, user:{ status:"active" } } };
+    const repository = await database.projectRepository.findFirst({
+      where, select:{ id:true, githubUrl:true, defaultBranch:true, currentIndexedCommit:true, githubToken:true, updatedAt:true }
+    });
+    if (!repository) throw new WorkspaceError("PROJECT_RESOURCE_NOT_FOUND",404);
+    const report = await inventory(repository,githubReader(repository.githubToken ? decrypt(repository.githubToken) : undefined));
+    if (!await database.projectRepository.findFirst({where:{...where,updatedAt:repository.updatedAt},select:{id:true}}))
+      throw new WorkspaceError("REPOSITORY_CHANGED",409);
+    return report;
+  }));
   const native = new NativeAssignmentService(database);
   const nativeRoute = (work: (r: Request) => Promise<unknown>) => route(async r => {
     if (process.env.ANKA_NATIVE_WORKFLOW_ENABLED !== "true") throw new WorkspaceError("NATIVE_WORKFLOW_DISABLED", 503);
